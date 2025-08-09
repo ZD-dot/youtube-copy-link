@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Copy Link Button",
+  "version": "1.1",
+  "description": "Adds a Copy Link button to each YouTube video thumbnail, Shorts, and current video player. Shows a toast when copied.",
+  "permissions": ["clipboardWrite", "activeTab", "scripting"],
+  "content_scripts": [
+    {
+      "matches": ["*://www.youtube.com/*"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
