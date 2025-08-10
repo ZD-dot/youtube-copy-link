@@ -1,142 +1,226 @@
-(function() {
+// content.js — improved YouTube copy-link button
+(function () {
   'use strict';
 
-  // Create and append a toast container to show "Copied!" messages
+  // ---- Config ----
+  const BUTTON_CLASS = 'ycl-copy-btn';
+  const PROCESSED_ATTR = 'data-ycl-processed';
+  const DEBOUNCE_MS = 250;
+
+  // ---- Toast ----
   function ensureToast() {
     if (document.getElementById('ycl-toast')) return;
     const t = document.createElement('div');
     t.id = 'ycl-toast';
     document.documentElement.appendChild(t);
   }
-
-  function showToast(message = 'Copied to clipboard', duration = 1500) {
+  function showToast(message = 'Link copied to clipboard', duration = 1400) {
     ensureToast();
     const t = document.getElementById('ycl-toast');
     t.textContent = message;
     t.classList.add('show');
     clearTimeout(t._ycl_to);
-    t._ycl_to = setTimeout(() => {
-      t.classList.remove('show');
-    }, duration);
+    t._ycl_to = setTimeout(() => t.classList.remove('show'), duration);
   }
 
-  // Convert possibly relative href to absolute URL
-  function toAbsolute(href) {
+  // ---- Helpers: extract video id and build short url ----
+  function normalizeUrl(href) {
+    try { return new URL(href, location.href).toString(); }
+    catch (e) { return null; }
+  }
+
+  function getVideoIdFromHref(href) {
+    if (!href) return null;
+    // turn relative into absolute for parsing
+    const abs = normalizeUrl(href);
+    if (!abs) return null;
     try {
-      return new URL(href, location.href).toString();
+      const u = new URL(abs);
+      // watch?v=
+      if (u.searchParams.has('v')) return u.searchParams.get('v');
+      // youtu.be/ID
+      const host = u.hostname.toLowerCase();
+      if (host === 'youtu.be') {
+        const p = u.pathname.split('/').filter(Boolean);
+        if (p.length) return p[0];
+      }
+      // /shorts/ID or /shorts/ID/...
+      const m = u.pathname.match(/\/shorts\/([^\/\?\&]+)/);
+      if (m) return m[1];
+      return null;
     } catch (err) {
       return null;
     }
   }
 
-  // Main add function
-  function addCopyButtons(root = document) {
-    // selectors for various video thumbnail/player types
-    const nodes = [];
+  function buildShareUrlFromId(id) {
+    return id ? `https://youtu.be/${id}` : null;
+  }
 
-    // Normal thumbnails (grid/search/watch-side)
-    root.querySelectorAll('ytd-thumbnail:not([data-copy-btn])').forEach(n => nodes.push(n));
-    // Shorts preview tiles
-    root.querySelectorAll('ytd-reel-video-renderer:not([data-copy-btn])').forEach(n => nodes.push(n));
-    // Shorts inside shelf or other containers that use a different structure
-    root.querySelectorAll('a[href*="/shorts/"]:not([data-copy-btn-anchor])').forEach(a => {
-      // mark anchor to avoid duplicate processing
-      a.setAttribute('data-copy-btn-anchor', 'true');
-      const parent = a.closest('ytd-reel-video-renderer') || a.closest('ytd-grid-video-renderer') || a.parentElement;
-      if (parent && !parent.hasAttribute('data-copy-btn')) nodes.push(parent);
-    });
-
-    // Currently playing video: html5 player
-    document.querySelectorAll('.html5-video-player:not([data-copy-btn])').forEach(n => nodes.push(n));
-
-    nodes.forEach(container => {
+  // ---- Copy helper (clipboard API with fallback) ----
+  async function copyText(text) {
+    if (!text) return Promise.reject('no text');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text);
+    }
+    // fallback
+    return new Promise((resolve, reject) => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
       try {
-        if (!container) return;
-        // Avoid injecting into extension UI or our own toast
-        if (container.closest && container.closest('#ycl-toast')) return;
-
-        // Try to find best link source
-        let anchor = container.querySelector('a#thumbnail') ||
-                     container.querySelector('a[href*="/watch"]') ||
-                     container.querySelector('a[href*="/shorts/"]');
-
-        // If this is the video player (no anchor inside), use canonical link
-        if (!anchor && container.classList && container.classList.contains('html5-video-player')) {
-          anchor = document.querySelector('link[rel="canonical"]');
-        }
-
-        if (!anchor) return;
-        const rawHref = anchor.getAttribute('href') || anchor.href;
-        const videoUrl = toAbsolute(rawHref);
-        if (!videoUrl) return;
-
-        // Create button
-        const button = document.createElement('button');
-        button.className = 'copy-btn';
-        button.type = 'button';
-        button.textContent = 'Copy Link';
-        button.setAttribute('aria-label', 'Copy video link');
-
-        // Prevent YouTube's hover preview from triggering when pointer is over the button
-        const stopHover = (e) => { e.stopPropagation(); };
-        button.addEventListener('mouseenter', stopHover, {capture: true});
-        button.addEventListener('mouseover', stopHover, {capture: true});
-        // Also prevent pointerdown/up/click from bubbling to underlying thumbnails/links
-        ['pointerdown','pointerup','click'].forEach(evt => {
-          button.addEventListener(evt, (e) => {
-            e.stopPropagation();
-            // prevent default so anchor doesn't receive it
-            e.preventDefault();
-          }, {capture: true});
-        });
-
-        // Click handler copies the link and shows toast
-        button.addEventListener('click', (e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          navigator.clipboard.writeText(videoUrl).then(() => {
-            showToast('Link copied to clipboard');
-          }).catch(() => {
-            showToast('Failed to copy');
-          });
-        });
-
-        // Ensure container can position the button
-        // Don't override existing important positioning unless necessary
-        if (!container.classList.contains('ycl-relative')) {
-          container.classList.add('ycl-relative');
-        }
-
-        // append if not already present
-        container.appendChild(button);
-        container.setAttribute('data-copy-btn', 'true');
-      } catch (err) {
-        // swallow per-item errors to avoid breaking observer
-        // console.error('ycl inject error', err);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) resolve();
+        else reject('execCommand failed');
+      } catch (e) {
+        document.body.removeChild(ta);
+        reject(e);
       }
     });
   }
 
-  // Initial pass
+  // ---- Main injection logic ----
+  const processedIds = new Set();
+
+  function createButtonForVideo(videoId, container) {
+    if (!videoId || !container) return null;
+    // avoid duplicates
+    if (container.querySelector(`.${BUTTON_CLASS}`)) return null;
+
+    const btn = document.createElement('button');
+    btn.className = BUTTON_CLASS;
+    btn.type = 'button';
+    btn.title = 'Copy video link';
+    btn.setAttribute('aria-label', 'Copy video link');
+    btn.textContent = 'Copy';
+
+    // Click behavior: stop propagation so thumbnail preview/click doesn't trigger,
+    // but don't call preventDefault so other page behaviour isn't broken.
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const url = buildShareUrlFromId(videoId);
+      copyText(url).then(() => showToast('Link copied')).catch(() => showToast('Copy failed'));
+    });
+
+    // Add the button into a sensible overlay spot.
+    // Prefer thumbnail overlay renderer if present (keeps layout consistent)
+    const overlay = container.querySelector('ytd-thumbnail-overlay-toggle-button-renderer, ytd-thumbnail-overlay-time-status-renderer') || container;
+    if (!overlay.classList.contains('ycl-relative')) {
+      overlay.classList.add('ycl-relative');
+    }
+    overlay.appendChild(btn);
+    return btn;
+  }
+
+  function addCopyButtons(root = document) {
+    // Look for anchors that point to videos (watch / shorts / youtu.be)
+    // We avoid scanning extremely broad subtrees; scanning the whole document is acceptable here but debounced.
+    const anchors = (root.querySelectorAll && root.querySelectorAll('a#thumbnail[href], a[href*="/watch"], a[href*="/shorts/"], a[href*="youtu.be/"]')) || [];
+    anchors.forEach(a => {
+      try {
+        // some anchors may be inside our own toast or extension UI — skip those
+        if (a.closest && a.closest('#ycl-toast')) return;
+        const href = a.getAttribute('href') || a.href;
+        const id = getVideoIdFromHref(href);
+        if (!id) return;
+
+        // If we've already processed this video id globally, still allow separate button if container is new.
+        // But don't create more than one button per container.
+        const container = a.closest('ytd-thumbnail') || a.closest('ytd-grid-video-renderer') || a.closest('ytd-video-renderer') || a.closest('ytd-rich-item-renderer') || a.closest('ytd-reel-video-renderer') || a.parentElement;
+        if (!container) return;
+
+        // mark container so we don't re-scan it heavily
+        if (container.hasAttribute(PROCESSED_ATTR)) {
+          // already processed that container
+          return;
+        }
+
+        createButtonForVideo(id, container);
+        container.setAttribute(PROCESSED_ATTR, 'true');
+        processedIds.add(id);
+      } catch (err) {
+        // swallow errors per-item to keep observer alive
+      }
+    });
+
+    // Also handle current watch page (video player) — canonical or meta url
+    try {
+      const canonical = document.querySelector('link[rel="canonical"]');
+      if (canonical) {
+        const id = getVideoIdFromHref(canonical.href);
+        if (id && !document.body.hasAttribute('data-ycl-player')) {
+          // try to place button near player controls (watch page)
+          const player = document.querySelector('.html5-video-player, ytd-player') || document.querySelector('#movie_player');
+          if (player && !player.querySelector(`.${BUTTON_CLASS}`)) {
+            const btn = document.createElement('button');
+            btn.className = BUTTON_CLASS;
+            btn.type = 'button';
+            btn.title = 'Copy video link';
+            btn.setAttribute('aria-label', 'Copy video link');
+            btn.textContent = 'Copy';
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const url = buildShareUrlFromId(id);
+              copyText(url).then(() => showToast('Link copied')).catch(() => showToast('Copy failed'));
+            });
+            if (!player.classList.contains('ycl-relative')) player.classList.add('ycl-relative');
+            player.appendChild(btn);
+            document.body.setAttribute('data-ycl-player', 'true');
+          }
+        }
+      }
+    } catch (err) {}
+  }
+
+  // ---- Debounced observer runner ----
+  let debounceTo = null;
+  function scheduleScan() {
+    if (debounceTo) clearTimeout(debounceTo);
+    debounceTo = setTimeout(() => {
+      addCopyButtons(document);
+      debounceTo = null;
+    }, DEBOUNCE_MS);
+  }
+
+  // initial pass
   addCopyButtons(document);
 
-  // Observe dynamic content
+  // MutationObserver for dynamic content
   const mo = new MutationObserver((mutations) => {
-    // Only run add function when nodes are added
-    let touched = false;
     for (const m of mutations) {
       if (m.addedNodes && m.addedNodes.length) {
-        touched = true;
+        scheduleScan();
         break;
       }
     }
-    if (touched) addCopyButtons(document);
   });
-
   mo.observe(document.documentElement || document.body, { childList: true, subtree: true });
 
-  // Also re-run on navigation within SPA
-  window.addEventListener('yt-navigate-finish', () => addCopyButtons(document));
-  // fallback for other navigation events
-  window.addEventListener('popstate', () => setTimeout(() => addCopyButtons(document), 300));
+  // SPA navigation: dispatchable locationchange event
+  (function () {
+    const _push = history.pushState;
+    history.pushState = function () {
+      _push.apply(this, arguments);
+      window.dispatchEvent(new Event('locationchange'));
+    };
+    const _replace = history.replaceState;
+    history.replaceState = function () {
+      _replace.apply(this, arguments);
+      window.dispatchEvent(new Event('locationchange'));
+    };
+    window.addEventListener('popstate', () => window.dispatchEvent(new Event('locationchange')));
+  })();
+
+  window.addEventListener('locationchange', () => {
+    // small delay because YT often changes content after history update
+    setTimeout(() => addCopyButtons(document), 350);
+  });
+
+  // YouTube custom navigation event fallback
+  window.addEventListener('yt-navigate-finish', () => setTimeout(() => addCopyButtons(document), 250));
+
 })();
